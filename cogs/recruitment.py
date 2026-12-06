@@ -1,7 +1,6 @@
 import discord
 from discord.ext import commands
 import os
-import re
 import json
 import asyncio
 from datetime import datetime, timezone
@@ -28,81 +27,6 @@ def _serialize_player_id(player) -> Optional[int]:
     if isinstance(player, int):
         return player
     return getattr(player, "id", None)
-
-
-def _natural_key(text: str):
-    """'SQUAD 2' < 'SQUAD 10' 처럼 숫자 순서대로 정렬하기 위한 키"""
-    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
-
-
-def _get_voice_whitelist_path() -> str:
-    """음성 채널 화이트리스트 파일 경로 반환"""
-    data_dir = os.path.join(directory, "data")
-    os.makedirs(data_dir, exist_ok=True)
-    return os.path.join(data_dir, "voice_whitelist.json")
-
-
-def load_voice_whitelist() -> dict:
-    """서버별 음성 채널 화이트리스트 로드 ({길드ID(str): [채널ID(int), ...]})"""
-    path = _get_voice_whitelist_path()
-    if not os.path.exists(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print(f"❌ 화이트리스트 로드 오류: {e}")
-        return {}
-
-
-def save_voice_whitelist(data: dict):
-    """서버별 음성 채널 화이트리스트 저장"""
-    path = _get_voice_whitelist_path()
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=4)
-    except Exception as e:
-        print(f"❌ 화이트리스트 저장 오류: {e}")
-
-
-def get_guild_whitelist(guild_id: int) -> List[int]:
-    """특정 길드의 화이트리스트 채널 ID 목록 반환 (없으면 빈 리스트)"""
-    return list(load_voice_whitelist().get(str(guild_id), []))
-
-
-def set_guild_whitelist(guild_id: int, channel_ids: List[int]):
-    """특정 길드의 화이트리스트 저장 (빈 목록이면 항목 제거하여 기본 동작 복귀)"""
-    data = load_voice_whitelist()
-    if channel_ids:
-        data[str(guild_id)] = list(channel_ids)
-    else:
-        data.pop(str(guild_id), None)
-    save_voice_whitelist(data)
-
-
-def _get_squad_duo_voice_channels(guild: discord.Guild) -> List[discord.VoiceChannel]:
-    """구인 드롭다운에 노출할 음성 채널을 이름 순서대로 반환.
-
-    화이트리스트가 설정된 서버는 화이트리스트 채널만 노출하고,
-    설정이 없으면 기존처럼 이름에 SQUAD / DUO 가 포함된 채널만 노출한다.
-    """
-    whitelist = get_guild_whitelist(guild.id)
-    if whitelist:
-        whitelist_set = set(whitelist)
-        channels = [
-            channel
-            for channel in guild.channels
-            if isinstance(channel, discord.VoiceChannel) and channel.id in whitelist_set
-        ]
-    else:
-        channels = [
-            channel
-            for channel in guild.channels
-            if isinstance(channel, discord.VoiceChannel)
-            and ("squad" in channel.name.lower() or "duo" in channel.name.lower())
-        ]
-    channels.sort(key=lambda channel: _natural_key(channel.name))
-    return channels
 
 
 def _is_same_player(player, user: discord.User) -> bool:
@@ -251,10 +175,10 @@ class BattleView(discord.ui.View):
 
         self.players[empty_index] = user
         self.save_players()
-        
+
         # 👇 영구 기록에 참여자 추가
         record_participant_joined(self.message_id, _display_name(user))
-        
+
         await interaction.message.edit(embed=self.create_embed())
         await interaction.response.send_message(
             f"참여가 완료되었습니다! ({empty_index + 1}번 슬롯)", ephemeral=True, delete_after=3
@@ -390,7 +314,7 @@ class PlayerCountModal(discord.ui.Modal, title="인원 설정"):
     """인원 수 입력 모달"""
     player_count = discord.ui.TextInput(
         label="모집 인원 (2~4명)",
-        placeholder="예: 2 (듀오) 또는 4 (스쿼드)",
+        placeholder="예: 2 또는 4",
         required=True,
         max_length=1,
     )
@@ -417,7 +341,7 @@ class PlayerCountModal(discord.ui.Modal, title="인원 설정"):
             if count < 2 or count > 4:
                 session["setting_notifications"].append(interaction)
                 await interaction.response.send_message(
-                    "❌ 인원은 2명(듀오) ~ 4명(스쿼드) 사이여야 합니다!",
+                    "❌ 인원은 2명 ~ 4명 사이여야 합니다!",
                     ephemeral=True,
                     delete_after=3,
                 )
@@ -448,7 +372,7 @@ class PlayerCountModal(discord.ui.Modal, title="인원 설정"):
             )
 
 
-class VoiceChannelSelect(discord.ui.Select):
+class VoiceChannelSelect(discord.ui.ChannelSelect):
     """음성 채널 선택 드롭다운"""
     def __init__(
         self,
@@ -464,17 +388,12 @@ class VoiceChannelSelect(discord.ui.Select):
         self.session_token = session_token
         self.voice_channel_interaction = voice_channel_interaction
 
-        voice_channels = _get_squad_duo_voice_channels(guild)[:25]
-        options = [
-            discord.SelectOption(label=f"🎮 {channel.name}"[:100], value=str(channel.id))
-            for channel in voice_channels
-        ]
-
         super().__init__(
+            channel_types=[discord.ChannelType.voice],
             placeholder="음성 채널을 선택하세요...",
-            options=options if options else [discord.SelectOption(label="음성 채널 없음", value="none")],
+            min_values=1,
+            max_values=1,
             custom_id="voice_channel_select",
-            disabled=len(options) == 0,
         )
 
     async def callback(self, interaction: discord.Interaction):
@@ -487,27 +406,18 @@ class VoiceChannelSelect(discord.ui.Select):
             )
             return
 
-        if self.values[0] == "none":
-            await interaction.response.send_message(
-                "❌ 사용 가능한 음성 채널이 없습니다!",
-                ephemeral=True,
-                delete_after=3,
-            )
-            return
+        selected = self.values[0]
+        channel = (self.guild.get_channel(selected.id) if self.guild else None) or selected
+        channel_name = getattr(channel, "name", None) or getattr(selected, "name", None) or str(selected.id)
+        session["recruitment_settings"]["voice_channel"] = f"#{channel_name}"
 
-        channel_id = int(self.values[0])
-        channel = self.guild.get_channel(channel_id)
+        if self.voice_channel_interaction:
+            try:
+                await self.voice_channel_interaction.delete_original_response()
+            except Exception:
+                pass
 
-        if channel:
-            session["recruitment_settings"]["voice_channel"] = f"#{channel.name}"
-
-            if self.voice_channel_interaction:
-                try:
-                    await self.voice_channel_interaction.delete_original_response()
-                except Exception:
-                    pass
-
-            await self.cog.check_and_start_recruitment(self.user_id, interaction)
+        await self.cog.check_and_start_recruitment(self.user_id, interaction)
 
 
 class VoiceChannelView(discord.ui.View):
@@ -672,38 +582,33 @@ class EditPlayerCountModal(discord.ui.Modal, title="인원 수정"):
             count = 0
         if count < 2 or count > 4:
             await interaction.response.send_message(
-                "❌ 인원은 2명(듀오) ~ 4명(스쿼드) 사이의 숫자여야 합니다!", ephemeral=True, delete_after=3
+                "❌ 인원은 2명 ~ 4명 사이의 숫자여야 합니다!", ephemeral=True, delete_after=3
             )
             return
         self.state.player_count = count
         await self.cog.after_edit_input(interaction, self.state, f"✅ 모집 인원이 {count}명으로 설정되었습니다!")
 
 
-class EditVoiceChannelSelect(discord.ui.Select):
+class EditVoiceChannelSelect(discord.ui.ChannelSelect):
+    """구인 수정용 음성 채널 선택 드롭다운"""
     def __init__(self, cog, guild: discord.Guild, state: EditState, channel_interaction: discord.Interaction):
         self.cog = cog
         self.guild = guild
         self.state = state
         self.channel_interaction = channel_interaction
 
-        options = [
-            discord.SelectOption(label=f"🎮 {channel.name}"[:100], value=str(channel.id))
-            for channel in _get_squad_duo_voice_channels(guild)[:25]
-        ]
         super().__init__(
+            channel_types=[discord.ChannelType.voice],
             placeholder="음성 채널을 선택하세요...",
-            options=options if options else [discord.SelectOption(label="음성 채널 없음", value="none")],
-            disabled=len(options) == 0,
+            min_values=1,
+            max_values=1,
         )
 
     async def callback(self, interaction: discord.Interaction):
-        if self.values[0] == "none":
-            await interaction.response.send_message("❌ 사용 가능한 음성 채널이 없습니다!", ephemeral=True, delete_after=3)
-            return
-        channel = self.guild.get_channel(int(self.values[0]))
-        if not channel:
-            return
-        self.state.voice_channel = f"#{channel.name}"
+        selected = self.values[0]
+        channel = (self.guild.get_channel(selected.id) if self.guild else None) or selected
+        channel_name = getattr(channel, "name", None) or getattr(selected, "name", None) or str(selected.id)
+        self.state.voice_channel = f"#{channel_name}"
         try:
             await self.channel_interaction.delete_original_response()
         except Exception:
@@ -765,77 +670,6 @@ class EditRecruitmentView(discord.ui.View):
     def __init__(self, cog, recruitments: Dict, interaction: discord.Interaction):
         super().__init__(timeout=300)
         self.add_item(EditRecruitmentSelect(cog, recruitments, interaction))
-
-
-class WhitelistSelect(discord.ui.Select):
-    """구인 드롭다운에 노출할 음성 채널을 고르는 멀티선택 드롭다운"""
-    def __init__(self, guild: discord.Guild, page_channels: List[discord.VoiceChannel], current: List[int]):
-        current_set = set(current)
-        options = [
-            discord.SelectOption(
-                label=f"🎮 {channel.name}"[:100],
-                value=str(channel.id),
-                default=channel.id in current_set,
-            )
-            for channel in page_channels
-        ]
-        super().__init__(
-            placeholder="구인 목록에 보여줄 음성 채널을 모두 선택하세요...",
-            min_values=0,
-            max_values=len(options),
-            options=options,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        guild_id = interaction.guild.id
-        selected = [int(value) for value in self.values]
-        set_guild_whitelist(guild_id, selected)
-
-        if selected:
-            names = []
-            for channel_id in selected:
-                channel = interaction.guild.get_channel(channel_id)
-                names.append(f"#{channel.name}" if channel else str(channel_id))
-            description = (
-                f"✅ 구인 목록에 보일 음성 채널을 {len(selected)}개로 설정했습니다!\n\n"
-                + "\n".join(names)
-            )
-        else:
-            description = (
-                "✅ 화이트리스트를 비웠습니다.\n"
-                "이제 기본 동작(이름에 SQUAD/DUO가 포함된 채널만 노출)으로 돌아갑니다."
-            )
-
-        embed = discord.Embed(
-            title="🎧 음성 채널 설정 완료",
-            description=description,
-            color=discord.Color.green(),
-        )
-        await interaction.response.edit_message(embed=embed, view=None)
-
-
-class WhitelistResetButton(discord.ui.Button):
-    """화이트리스트 초기화(전체 보이기) 버튼"""
-    def __init__(self):
-        super().__init__(label="전체 보이기(초기화)", style=discord.ButtonStyle.red)
-
-    async def callback(self, interaction: discord.Interaction):
-        set_guild_whitelist(interaction.guild.id, [])
-        embed = discord.Embed(
-            title="🎧 음성 채널 설정 완료",
-            description="✅ 화이트리스트를 초기화했습니다.\n"
-            "이제 기본 동작(이름에 SQUAD/DUO가 포함된 채널만 노출)으로 돌아갑니다.",
-            color=discord.Color.green(),
-        )
-        await interaction.response.edit_message(embed=embed, view=None)
-
-
-class WhitelistView(discord.ui.View):
-    """음성 채널 화이트리스트 설정 뷰"""
-    def __init__(self, guild: discord.Guild, page_channels: List[discord.VoiceChannel], current: List[int]):
-        super().__init__(timeout=300)
-        self.add_item(WhitelistSelect(guild, page_channels, current))
-        self.add_item(WhitelistResetButton())
 
 
 class Recruitment(commands.Cog):
@@ -949,7 +783,7 @@ class Recruitment(commands.Cog):
                 await settings_interaction.delete_original_response()
             except Exception:
                 pass
-        
+
         await self.clear_setting_notifications(user_id)
         session["settings_interaction"] = None
 
@@ -1075,7 +909,7 @@ class Recruitment(commands.Cog):
             await interaction.response.defer(ephemeral=True)
         except Exception:
             pass
-        
+
         battle_data = load_battle_data()
         recruitment_data = battle_data.get(message_id)
         if not await can_manage_recruitment(interaction, recruitment_data):
@@ -1085,14 +919,14 @@ class Recruitment(commands.Cog):
         try:
             channel = interaction.channel
             message_id_int = int(message_id)
-            
+
             # 1️⃣ 구인 메시지 삭제
             try:
                 recruitment_msg = await channel.fetch_message(message_id_int)
                 await recruitment_msg.delete()
             except discord.NotFound:
                 pass
-            
+
             # 2️⃣ 데이터 저장소에서 삭제
             battle_data = load_battle_data()
             if message_id in battle_data:
@@ -1105,7 +939,7 @@ class Recruitment(commands.Cog):
                 interaction.user.id,
                 _display_name(interaction.user),
             )
-            
+
             # 관리자가 타인의 공고를 삭제한 경우 작성자에게 DM 알림
             author_id = (recruitment_data or {}).get("author_id")
             if author_id and author_id != interaction.user.id:
@@ -1117,7 +951,7 @@ class Recruitment(commands.Cog):
                 await list_msg.delete()
             except:
                 pass
-            
+
             # 4️⃣ 완료 메시지
             msg = await interaction.followup.send("✅ 구인 메시지가 삭제되었습니다!", ephemeral=True)
             await asyncio.sleep(3)
@@ -1125,7 +959,7 @@ class Recruitment(commands.Cog):
                 await msg.delete()
             except:
                 pass
-            
+
         except Exception as e:
             print(f"❌ 구인 삭제 중 오류: {e}")
             try:
@@ -1281,47 +1115,6 @@ class Recruitment(commands.Cog):
         view = discord.ui.View()
         view.add_item(discord.ui.Button(label="봇 초대하기", url=INVITE_LINK, style=discord.ButtonStyle.link))
 
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-
-    @discord.app_commands.command(name="설정", description="구인에 표시할 음성 채널 화이트리스트 설정")
-    @discord.app_commands.check(is_admin_or_owner)
-    async def voice_whitelist_settings(self, interaction: discord.Interaction):
-        """슬래시 명령어: /설정 - 구인 목록 드롭다운에 보여줄 음성 채널만 선택 (관리자/서버주인 전용)"""
-        guild = interaction.guild
-        if guild is None:
-            await interaction.response.send_message(
-                "❌ 서버에서만 사용할 수 있습니다.", ephemeral=True, delete_after=5
-            )
-            return
-
-        voice_channels = [c for c in guild.channels if isinstance(c, discord.VoiceChannel)]
-        voice_channels.sort(key=lambda channel: _natural_key(channel.name))
-
-        if not voice_channels:
-            await interaction.response.send_message(
-                "❌ 이 서버에는 음성 채널이 없습니다.", ephemeral=True, delete_after=5
-            )
-            return
-
-        # Discord 드롭다운은 최대 25개까지만 지원
-        page_channels = voice_channels[:25]
-        current = get_guild_whitelist(guild.id)
-
-        description = (
-            "구인 목록(`/양식`, `/수정`)의 음성 채널 드롭다운에 **보여줄 채널만** 선택하세요.\n"
-            "선택한 채널만 노출됩니다. (화이트리스트 방식)\n\n"
-            "• 아무 것도 선택하지 않고 저장하거나 **전체 보이기(초기화)** 를 누르면\n"
-            "  기본 동작(이름에 SQUAD/DUO가 포함된 채널만 노출)으로 돌아갑니다."
-        )
-        if len(voice_channels) > 25:
-            description += f"\n\n⚠️ 음성 채널이 {len(voice_channels)}개라 처음 25개만 표시됩니다."
-
-        embed = discord.Embed(
-            title="🎧 음성 채널 화이트리스트 설정",
-            description=description,
-            color=discord.Color.blue(),
-        )
-        view = WhitelistView(guild, page_channels, current)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
 
